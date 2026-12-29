@@ -2,7 +2,7 @@
 // @name         Tashkent Drive · Garage
 // @description  Ездите на любом служебном машине на игре tashkentdrive.com
 // @namespace    td-mod
-// @version      1.1
+// @version      1.2
 // @author       Jafar, jafaras.uz
 // @match        https://tashkentdrive.com/*
 // @run-at       document-start
@@ -16,7 +16,8 @@
   window.tdGarage = true;
   const LS = localStorage, KEY = 'td-mod-cfg';
   const json = (k, d) => { try { return JSON.parse(LS.getItem(k)) ?? d; } catch { return d; } };
-  const cfg = Object.assign({ car: '', zoom: 1, beacons: true, hidden: false }, json(KEY, {}));
+  const cfg = Object.assign({ car: '', zoom: 1, beacons: true, hidden: false, vol: 1, min: false }, json(KEY, {}));
+  cfg.vol = Math.max(.3, Math.min(2, +cfg.vol || 1));
   const save = () => { try { LS.setItem(KEY, JSON.stringify(cfg)); } catch {} };
 
   const CARS = {
@@ -438,14 +439,19 @@
       return `${path.join(' < ')} [${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}] ${n.getAttribute('src') || ''}`.slice(0, 250);
     });
     const hero = heroCar();
-    const report = [`v1.1 car=${cfg.car} home=${onHome()} view=${!!view} hero=${hero ? tag(hero) : 'нет'} status=${status}`,
+    const report = [`v1.2 car=${cfg.car} home=${onHome()} view=${!!view} hero=${hero ? tag(hero) : 'нет'} status=${status}`,
       `окно ${innerWidth}x${innerHeight}`, ...items].join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(report) : Promise.reject())
       .then(() => alert('Отчёт скопирован. Вставьте его в чат.'), () => prompt('Скопируйте отчёт:', report));
   });
 
-  const MODES = ['', 'WAIL', 'YELP', 'HI-LO'];
-  const LO = 520, HI = 1480, SWEEP = { 1: [2.35, 1.85], 2: [.17, .145] };
+  const MODES = ['', 'WAIL-1', 'WAIL-2', 'YELP', 'HI-LO', 'PHSR', 'WA.WA'];
+  const TONES = {
+    1: { up: 2.35, down: 1.85, lo: 520, hi: 1480 },
+    2: { up: 1.05, down: .85, lo: 560, hi: 1400 },
+    3: { up: .17, down: .145, lo: 520, hi: 1480 },
+    5: { up: .06, down: .05, lo: 700, hi: 1250 }
+  };
   let audio = null, siren = null, mode = 0;
   const muted = () => LS.getItem('td-muted') === '1';
   function ctx() {
@@ -494,8 +500,7 @@
     amp.connect(comp);
     const out = node('Gain', { gain: 0 });
     comp.connect(out);
-    const wide = [[.009, -.55], [.014, .55]];
-    for (const [delayTime, pan] of wide) {
+    for (const [delayTime, pan] of [[.009, -.55], [.014, .55]]) {
       const d = node('Delay', { delayTime }), p = node('StereoPanner', { pan });
       comp.connect(d).connect(p).connect(out);
     }
@@ -531,12 +536,12 @@
     ctx();
     if (siren) { siren.dirty = true; return; }
     const s = siren = { ...chain(), rising: true, hi: false, nextAt: 0, schedMode: 0, speed: 0, urgent: 0, dirty: true };
-    s.out.gain.setTargetAtTime(.14, audio.currentTime, .05);
+    s.out.gain.setTargetAtTime(.14 * cfg.vol, audio.currentTime, .05);
     s.timer = setInterval(() => {
       const speed = Math.abs(prev?.speed || 0);
       if (s.speed - speed > .35 && speed > 4) s.urgent = 30;
       s.speed = speed;
-      const eff = mode === 1 && s.urgent-- > 0 ? 2 : mode;
+      const eff = (mode === 1 || mode === 2) && s.urgent-- > 0 ? 3 : mode;
       const t = audio.currentTime, f = s.pitch;
       if (s.dirty || eff !== s.schedMode) {
         const cur = f.value;
@@ -544,30 +549,39 @@
         f.setValueAtTime(cur, t);
         s.schedMode = eff;
         s.dirty = false;
-        if (eff === 3) {
+        if (eff === 4) {
           s.hi = false;
-          f.linearRampToValueAtTime(660, t + .05);
-          s.nextAt = t + .05;
+          f.linearRampToValueAtTime(460, t + .06);
+          s.nextAt = t + .06;
+        } else if (eff === 6) {
+          f.linearRampToValueAtTime(950, t + .06);
+          s.nextAt = t + .06;
         } else {
-          s.rising = cur < (LO + HI) / 2;
-          f.linearRampToValueAtTime(s.rising ? LO : HI, t + .07);
+          const p = TONES[eff];
+          s.rising = cur < (p.lo + p.hi) / 2;
+          f.linearRampToValueAtTime(s.rising ? p.lo : p.hi, t + .07);
           s.nextAt = t + .07;
         }
       }
       const horizon = t + .6;
       while (s.nextAt < horizon) {
         const t0 = Math.max(s.nextAt, t);
-        if (eff === 3) {
-          const from = s.hi ? 940 : 660, to = s.hi ? 660 : 940;
+        if (eff === 4) {
+          const from = s.hi ? 620 : 460, to = s.hi ? 460 : 620;
           f.setValueAtTime(from, t0);
           f.linearRampToValueAtTime(to, t0 + .05);
           s.hi = !s.hi;
-          s.nextAt = t0 + .55;
+          s.nextAt = t0 + .5;
+        } else if (eff === 6) {
+          f.setValueAtTime(950, t0);
+          f.linearRampToValueAtTime(480, t0 + .22);
+          f.setValueAtTime(480, t0 + .3);
+          f.linearRampToValueAtTime(950, t0 + .56);
+          s.nextAt = t0 + .64;
         } else {
-          const [up, down] = SWEEP[eff];
-          const dur = s.rising ? up : down;
-          f.setValueAtTime(s.rising ? LO : HI, t0);
-          f.linearRampToValueAtTime(s.rising ? HI : LO, t0 + dur);
+          const p = TONES[eff], dur = s.rising ? p.up : p.down;
+          f.setValueAtTime(s.rising ? p.lo : p.hi, t0);
+          f.linearRampToValueAtTime(s.rising ? p.hi : p.lo, t0 + dur);
           s.rising = !s.rising;
           s.nextAt = t0 + dur;
         }
@@ -579,7 +593,7 @@
     if (muted()) return;
     const v = chain(), t = audio.currentTime, f = v.pitch;
     v.out.gain.setValueAtTime(0, t);
-    v.out.gain.linearRampToValueAtTime(.16, t + .02);
+    v.out.gain.linearRampToValueAtTime(.16 * cfg.vol, t + .02);
     f.setValueAtTime(430, t);
     f.exponentialRampToValueAtTime(1150, t + .09);
     f.exponentialRampToValueAtTime(470, t + .3);
@@ -588,55 +602,70 @@
     setTimeout(v.dispose, 900);
   }
 
+  function airHorn(spec, level, breathFreq, breathLevel, lpFreq) {
+    const a = ctx(), t = a.currentTime, nodes = [], srcs = [];
+    const out = a.createGain();
+    out.gain.setValueAtTime(0, t);
+    out.gain.linearRampToValueAtTime(level * 1.3, t + .035);
+    out.gain.setTargetAtTime(level, t + .035, .06);
+    const sat = a.createWaveShaper();
+    sat.curve = Float32Array.from({ length: 1024 }, (_, i) => Math.tanh(2.2 * (i / 511.5 - 1)));
+    sat.oversample = '2x';
+    const lp = a.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = lpFreq; lp.Q.value = .7;
+    sat.connect(lp).connect(out).connect(a.destination);
+    const wob = a.createOscillator(); wob.frequency.value = 5.3;
+    const wobDepth = a.createGain(); wobDepth.gain.value = 2.5;
+    wob.connect(wobDepth); wob.start(); srcs.push(wob);
+    for (const [type, f, detune, g] of spec) {
+      const o = a.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = detune;
+      const gn = a.createGain(); gn.gain.value = g;
+      wobDepth.connect(o.frequency);
+      o.connect(gn).connect(sat); o.start(); srcs.push(o);
+      nodes.push(gn);
+    }
+    const buf = a.createBuffer(1, a.sampleRate, a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const noise = a.createBufferSource(); noise.buffer = buf; noise.loop = true;
+    const bp = a.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = breathFreq; bp.Q.value = .8;
+    const ng = a.createGain(); ng.gain.value = breathLevel;
+    noise.connect(bp).connect(ng).connect(sat); noise.start(); srcs.push(noise);
+    nodes.push(out, sat, lp, wob, wobDepth, noise, bp, ng);
+    return () => {
+      const at = a.currentTime;
+      out.gain.cancelScheduledValues(at);
+      out.gain.setTargetAtTime(0, at, .04);
+      srcs.forEach(s => s.stop(at + .3));
+      setTimeout(() => nodes.forEach(n => n.disconnect()), 700);
+    };
+  }
+
   const held = {};
   function signal(kind, on) {
     if (!on) { held[kind]?.(); delete held[kind]; return; }
     if (held[kind] || muted()) return;
-    const a = ctx(), t = a.currentTime;
-    let out, stop, dispose;
-    if (kind === 'bass') {
-      const nodes = [], srcs = [];
-      out = a.createGain(); out.gain.value = 0;
-      out.gain.setTargetAtTime(.24, t, .02);
-      const low = a.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 680; low.Q.value = .9;
-      const sat = a.createWaveShaper();
-      sat.curve = Float32Array.from({ length: 1024 }, (_, i) => Math.tanh(2 * (i / 511.5 - 1)));
-      low.connect(sat).connect(out).connect(a.destination);
-      for (const [type, f, detune] of [['sawtooth', 146, -5], ['sawtooth', 185, 6], ['sine', 73, 0]]) {
-        const o = a.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = detune;
-        o.connect(low); o.start(); srcs.push(o);
-      }
-      nodes.push(out, low, sat);
-      stop = at => srcs.forEach(s => s.stop(at));
-      dispose = () => nodes.forEach(n => n.disconnect());
-    } else {
-      const v = chain();
-      out = v.out;
-      v.pitch.setValueAtTime(1500, t);
-      const lfo = a.createOscillator(), depth = a.createGain();
-      lfo.frequency.value = 11; depth.gain.value = 520;
-      lfo.connect(depth).connect(v.pitch);
-      lfo.start();
-      out.gain.setTargetAtTime(.12, t, .03);
-      stop = at => { v.stop(at); lfo.stop(at); };
-      dispose = () => { v.dispose(); depth.disconnect(); };
-    }
-    held[kind] = () => {
-      const at = a.currentTime;
-      out.gain.cancelScheduledValues(at);
-      out.gain.setTargetAtTime(0, at, .035);
-      stop(at + .25);
-      setTimeout(dispose, 600);
-    };
+    held[kind] = kind === 'bass'
+      ? airHorn([['sawtooth', 146, -5, .5], ['sawtooth', 185, 6, .45], ['sine', 73, 0, .6]], .26, 500, .05, 900)
+      : airHorn([['sawtooth', 740, -4, .4], ['sawtooth', 932, 5, .35], ['square', 370, 0, .25]], .16, 1800, .035, 3400);
   }
 
   const svg = p => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
   const ICON = {
     light: svg('<path d="M7 18v-5a5 5 0 0 1 10 0v5M4 18h16v3H4zM12 2v3M3 7l2 2m16-2-2 2"/>'),
     quack: svg('<path d="M4 10v4h3l5 4V6L7 10zM16 12h5"/>'),
-    bass: svg('<path d="M3 12h2l2-6 4 12 4-12 2 6h4"/>'),
-    high: svg('<path d="M3 12h2l1-5 2 10 2-10 2 10 2-10 2 10 2-10 1 5h2"/>'),
-    siren: svg('<path d="M3 9v6h4l6 5V4L7 9zM16 9a4 4 0 0 1 0 6m3-9a8 8 0 0 1 0 12"/>')
+    high: svg('<path d="M4 9v6h4l5 4V5L8 9zM16 10a3 3 0 0 1 0 4"/>'),
+    bass: svg('<path d="M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M18.5 7a7 7 0 0 1 0 10"/>'),
+    volp: svg('<path d="M4 9v6h4l5 4V5L8 9zM17 9v6M14 12h6"/>'),
+    volm: svg('<path d="M4 9v6h4l5 4V5L8 9zM14 12h6"/>'),
+    wail1: svg('<path d="M2 12c3-9 6-9 9 0s6 9 9 0"/>'),
+    wail2: svg('<path d="M2 12c2-7 4-7 6 0s4 7 6 0 4-7 6 0"/>'),
+    yelp: svg('<path d="M2 12l2-6 3 12 3-12 3 12 3-12 3 12 2-6"/>'),
+    hilo: svg('<path d="M2 16V8h5v8h5V8h5v8h5"/>'),
+    phsr: svg('<path d="M2 12l1.5-5 2 10 2-10 2 10 2-10 2 10 2-10 2 10 1.5-5"/>'),
+    wawa: svg('<path d="M2 8c1 8 3 8 4 0 1-5 2-5 3 0 1 8 3 8 4 0 1-5 2-5 3 0"/>'),
+    stop: svg('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>'),
+    power: svg('<path d="M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0"/>'),
+    auto: svg('<path d="M20 12a8 8 0 1 1-2.34-5.66M20 3v4h-4"/>')
   };
 
   function ui() {
@@ -646,33 +675,63 @@
       .tdApply[hidden]{display:none}
       .tdItem[aria-pressed=true]{border-color:#c7ff36!important;color:#c7ff36}
       .tdApply{padding:0 20px;margin-left:8px}
-      #tdDuty{position:fixed;left:50%;top:calc(10px + env(safe-area-inset-top));transform:translateX(-50%);z-index:2000;display:flex;gap:6px;padding:6px;border-radius:18px;background:#0b0e14d9;border:1px solid #ffffff1f;backdrop-filter:blur(10px)}
+      #tdDuty{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:2000;display:grid;grid-template-columns:repeat(3,60px);gap:6px;padding:9px;border-radius:20px;background:#0c0e12f0;border:1px solid #ffffff24;box-shadow:0 10px 30px #0009;backdrop-filter:blur(10px)}
       #tdDuty[hidden]{display:none}
-      #tdDuty button{position:relative;width:62px;height:58px;display:grid;place-content:center;justify-items:center;gap:3px;border:0;border-radius:13px;background:#ffffff0f;color:#eef1f6;cursor:pointer;touch-action:none;user-select:none}
-      #tdDuty span{font:800 10px/1 inherit;letter-spacing:.02em}
-      #tdDuty kbd{position:absolute;top:3px;right:5px;font:700 9px inherit;opacity:.5}
+      #tdDuty .tdScreen{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding:5px 9px;border-radius:9px;background:#141a10;border:1px solid #c7ff3633;color:#c7ff36;font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;font-size:10px;line-height:1.2;letter-spacing:.04em}
+      #tdDuty button{position:relative;height:50px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:0;border-radius:11px;background:#eef0f3;color:#14171c;cursor:pointer;touch-action:none;user-select:none;font-family:inherit;font-weight:800;font-size:9px;line-height:1;letter-spacing:.02em;padding:0}
+      #tdDuty button svg{width:19px;height:19px}
+      #tdDuty button[data-a="stop"] svg,#tdDuty button[data-a="power"] svg{color:#d21f2f}
+      #tdDuty kbd{position:absolute;top:3px;right:5px;font-family:inherit;font-weight:700;font-size:8px;line-height:1;opacity:.45}
       #tdDuty button[aria-pressed=true]{background:#c7ff36;color:#101507}
-      @media(max-width:520px){#tdDuty button{width:52px}#tdDuty kbd{display:none}}`;
+      #tdDuty button[data-a="stop"][aria-pressed=true]{background:#d21f2f;color:#fff}
+      #tdDuty button[data-a="stop"][aria-pressed=true] svg{color:#fff}
+      #tdDuty button:active{transform:translateY(1px)}
+      #tdDuty.min{grid-template-columns:44px;padding:6px;border-radius:50%}
+      #tdDuty.min>*:not([data-a="power"]){display:none}
+      #tdDuty.min [data-a="power"]{width:44px;height:44px;border-radius:50%}
+      @media(max-width:520px){#tdDuty{grid-template-columns:repeat(3,52px);right:8px}#tdDuty button{height:46px}#tdDuty kbd{display:none}}`;
     document.head.append(css);
 
     const duty = document.createElement('div');
     duty.id = 'tdDuty'; duty.hidden = true;
+    duty.classList.toggle('min', !!cfg.min);
     duty.style.fontFamily = getComputedStyle(document.body).fontFamily;
-    duty.innerHTML = [['light', 'Маячки', ';'], ['siren', 'Сирена', "'"], ['quack', 'Кряк', '/'], ['bass', 'BASS', ','], ['high', 'HIGH', '.']]
-      .map(([i, t, k]) => `<button type="button" data-a="${i}">${ICON[i]}<span>${t}</span><kbd>${k}</kbd></button>`).join('');
-    const [lightBtn, sirenBtn, quackBtn, bassBtn, highBtn] = duty.children;
-    const press = (kind, btn, on) => { signal(kind, on); btn.setAttribute('aria-pressed', !!held[kind]); };
-    for (const [kind, btn] of [['bass', bassBtn], ['high', highBtn]]) {
-      btn.onpointerdown = e => { btn.setPointerCapture(e.pointerId); press(kind, btn, true); };
-      btn.onpointerup = btn.onpointercancel = btn.onlostpointercapture = () => press(kind, btn, false);
+    const BTN = [
+      ['high', 'HIGH', '.'], ['vol+', 'VOL+', '='], ['bass', 'BASS', ','],
+      ['m5', 'PHSR', ''], ['vol-', 'VOL−', '-'], ['m6', 'WA.WA', ''],
+      ['m3', 'YELP', ''], ['stop', 'STOP', '`'], ['m4', 'HI-LO', ''],
+      ['m1', 'WAIL-1', ''], ['power', '', ''], ['m2', 'WAIL-2', ''],
+      ['lights', 'Маячки', ';'], ['quack', 'Кряк', '/'], ['auto', 'AUTO', "'"]
+    ];
+    const screen = document.createElement('div');
+    screen.className = 'tdScreen';
+    const scrMode = document.createElement('span'), scrVol = document.createElement('span');
+    screen.append(scrMode, scrVol);
+    duty.append(screen);
+    const btnMap = new Map();
+    for (const [a, label, k] of BTN) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.dataset.a = a;
+      b.setAttribute('aria-pressed', 'false');
+      b.innerHTML = ICON[a[0] === 'm' ? { m1: 'wail1', m2: 'wail2', m3: 'yelp', m4: 'hilo', m5: 'phsr', m6: 'wawa' }[a] : a === 'vol+' ? 'volp' : a === 'vol-' ? 'volm' : a === 'lights' ? 'light' : a]
+        + (label ? `<span>${label}</span>` : '') + (k ? `<kbd>${k}</kbd>` : '');
+      duty.append(b);
+      btnMap.set(a, b);
     }
-    quackBtn.onclick = () => { quack(); quackBtn.blur(); };
+    const bassBtn = btnMap.get('bass'), highBtn = btnMap.get('high');
+    const press = (kind, on) => { signal(kind, on); btnMap.get(kind).setAttribute('aria-pressed', !!held[kind]); };
+    for (const kind of ['bass', 'high']) {
+      const btn = btnMap.get(kind);
+      btn.onpointerdown = e => { btn.setPointerCapture(e.pointerId); press(kind, true); };
+      btn.onpointerup = btn.onpointercancel = btn.onlostpointercapture = () => press(kind, false);
+    }
     addEventListener('keyup', e => {
-      if (e.code === 'Comma') press('bass', bassBtn, false);
-      if (e.code === 'Period') press('high', highBtn, false);
+      if (e.code === 'Comma') press('bass', false);
+      if (e.code === 'Period') press('high', false);
     }, true);
-    addEventListener('blur', () => { press('bass', bassBtn, false); press('high', highBtn, false); });
+    addEventListener('blur', () => { press('bass', false); press('high', false); });
     document.body.append(duty);
+
     const note = document.createElement('div');
     note.style.cssText = 'position:fixed;left:12px;bottom:56px;z-index:2147483647;max-width:80vw;padding:8px 14px;border-radius:10px;background:#0b0e14ee;border:1px solid #c7ff36;color:#eef1f6;font:700 13px system-ui;pointer-events:none';
     let last = status, hideAt = 0;
@@ -683,32 +742,61 @@
       note.textContent = 'Garage: ' + last;
       if (note.parentNode !== host) host.append(note);
     }, 300);
-    const paint = () => { lightBtn.setAttribute('aria-pressed', cfg.beacons); sirenBtn.setAttribute('aria-pressed', !!siren); sirenBtn.querySelector('span').textContent = MODES[mode] || 'Сирена'; };
-    const lights = () => { cfg.beacons = !cfg.beacons; save(); paint(); };
-    const horn = () => { setSiren((mode + 1) % MODES.length); paint(); };
-    lightBtn.onclick = () => { lights(); lightBtn.blur(); };
-    sirenBtn.onclick = () => { horn(); sirenBtn.blur(); };
 
-    const ACT = { Semicolon: 'light', Quote: 'siren', Slash: 'quack', Comma: 'bass', Period: 'high' };
+    const paint = () => {
+      scrMode.textContent = MODES[mode] || 'OFF';
+      scrVol.textContent = 'VOL ' + Math.round(cfg.vol * 100) + '%';
+      for (const [a, b] of btnMap) {
+        const on = a === 'lights' ? cfg.beacons
+          : a === 'stop' ? !!siren
+          : a === 'high' || a === 'bass' ? !!held[a]
+          : a[0] === 'm' ? mode === +a.slice(1) : false;
+        b.setAttribute('aria-pressed', on);
+      }
+    };
+    const volume = d => {
+      cfg.vol = Math.max(.3, Math.min(2, Math.round((cfg.vol + d) * 100) / 100));
+      save();
+      if (siren) siren.out.gain.setTargetAtTime(.14 * cfg.vol, audio.currentTime, .05);
+    };
+    const act = a => {
+      if (a === 'lights') { cfg.beacons = !cfg.beacons; save(); }
+      else if (a === 'quack') quack();
+      else if (a === 'stop') setSiren(0);
+      else if (a === 'auto') setSiren((mode + 1) % MODES.length);
+      else if (a === 'power') { cfg.min = !cfg.min; save(); duty.classList.toggle('min', cfg.min); }
+      else if (a === 'vol+') volume(.15);
+      else if (a === 'vol-') volume(-.15);
+      else if (a[0] === 'm') { const m = +a.slice(1); setSiren(mode === m ? 0 : m); }
+      paint();
+    };
+    for (const [a, b] of btnMap) {
+      if (a === 'bass' || a === 'high') continue;
+      b.onclick = () => { act(a); b.blur(); };
+    }
+
+    const ACT = { Semicolon: 'lights', Quote: 'auto', Slash: 'quack', Backquote: 'stop', Minus: 'vol-', Equal: 'vol+' };
     addEventListener('keydown', e => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target;
       if (t instanceof HTMLElement && (/INPUT|SELECT|TEXTAREA/.test(t.tagName) || t.isContentEditable)) return;
       if (duty.hidden || document.querySelector('dialog[open]')) return;
-      const act = ACT[e.code];
-      if (!act) return;
+      if (e.code === 'Comma' || e.code === 'Period') {
+        e.preventDefault();
+        press(e.code === 'Comma' ? 'bass' : 'high', true);
+        return;
+      }
+      const a = ACT[e.code];
+      if (!a) return;
       e.preventDefault();
-      if (act === 'light') lights();
-      else if (act === 'siren') horn();
-      else if (act === 'quack') quack();
-      else press(act, act === 'bass' ? bassBtn : highBtn, true);
+      act(a);
     }, true);
 
     setInterval(() => {
       const hud = document.getElementById('hud');
       const driving = !!hud && !hud.hidden;
       duty.hidden = !(driving && skin && skin.id !== 'cola' && !isTransit(skin.id));
-      if (duty.hidden || document.hidden || muted()) { setSiren(0); press('bass', bassBtn, false); press('high', highBtn, false); }
+      if (duty.hidden || document.hidden || muted()) { setSiren(0); press('bass', false); press('high', false); }
       paint();
     }, 300);
   }
