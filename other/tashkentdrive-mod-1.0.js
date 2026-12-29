@@ -2,7 +2,7 @@
 // @name         Tashkent Drive · Garage
 // @description  Ездите на любом служебном машине на игре tashkentdrive.com
 // @namespace    td-mod
-// @version      1.0
+// @version      1.1
 // @author       Jafar, jafaras.uz
 // @match        https://tashkentdrive.com/*
 // @run-at       document-start
@@ -32,12 +32,18 @@
   performance.setResourceTimingBufferSize(3000);
 
   let mainText;
+  async function fetchText(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw Error('не скачался ' + url.split('/').pop());
+    return r.text();
+  }
   async function chunk(name) {
     const re = new RegExp(`assets/${name}-[\\w-]+\\.js`);
     let url = performance.getEntriesByType('resource').map(e => e.name).find(n => re.test(n));
     if (!url) {
       const main = document.querySelector('script[src*="/assets/main-"]');
-      mainText ||= await (await fetch(main.src)).text();
+      if (!main) throw Error('main.js не найден');
+      mainText ||= await fetchText(main.src);
       const m = mainText.match(re);
       if (!m) throw Error('не найден файл ' + name);
       url = location.origin + '/' + m[0];
@@ -45,9 +51,9 @@
     return import(url);
   }
 
-  let game = null, hooked = false, status = 'Начните поездку.';
+  let game = null, hooked = false, hookTries = 0, status = 'Начните поездку.';
   async function hook() {
-    if (hooked || !performance.getEntriesByType('resource').some(e => /\/assets\/game-[\w-]+\.js/.test(e.name))) return;
+    if (hooked || hookTries >= 5 || !performance.getEntriesByType('resource').some(e => /\/assets\/game-[\w-]+\.js/.test(e.name))) return;
     hooked = true;
     try {
       const mod = await chunk('game');
@@ -58,18 +64,19 @@
         proto[name] = function (...args) { if (this.cars) game = this; return d.value.apply(this, args); };
       }
       status = 'Игра подключена.';
-    } catch (e) { status = 'Ошибка: ' + e.message; console.error('[td-mod]', e); }
+    } catch (e) { hooked = false; hookTries++; status = 'Ошибка: ' + e.message; console.error('[td-mod]', e); }
   }
   setInterval(hook, 500);
 
   async function makeCola(night) {
     const names = performance.getEntriesByType('resource').map(e => e.name);
     const main = document.querySelector('script[src*="/assets/main-"]');
-    mainText ||= await (await fetch(main.src)).text();
+    if (!main) throw Error('main.js не найден');
+    mainText ||= await fetchText(main.src);
     let text = mainText + names.join(' ');
     for (const re of [/assets\/game-[\w-]+\.js/, /assets\/keeper-[\w-]+\.js/]) {
       const m = text.match(re);
-      if (m) text += await (await fetch('/' + m[0])).text();
+      if (m) text += await fetchText('/' + m[0]);
     }
     let Karavan;
     for (const file of new Set(text.match(/(?<![\w-])index-[\w-]+\.js/g) || [])) {
@@ -91,7 +98,7 @@
   function hookCamera(player) {
     let scene = player;
     while (scene.parent) scene = scene.parent;
-    if (scene === hookedScene) return;
+    if (!scene.isScene || scene === hookedScene) return;
     hookedScene = scene;
     const before = scene.onBeforeRender, after = scene.onAfterRender;
     let saved = null;
@@ -107,7 +114,7 @@
       const k = (1 + back / 7) * cfg.zoom;
       if (!noCabin && (inside || Math.abs(k - 1) < .02)) return;
       saved = { cam, p: cam.position.clone(), q: cam.quaternion.clone() };
-      if (noCabin) { 
+      if (noCabin) {
         const far = (7 + back) * cfg.zoom;
         cam.position.set(e[12] + e[8] * far, e[13] + far * .38, e[14] + e[10] * far);
         cam.lookAt(e[12], e[13] + 1.4, e[14]);
@@ -122,7 +129,7 @@
   }
   addEventListener('wheel', e => {
     const hud = document.getElementById('hud');
-    if (!hud || hud.hidden || document.querySelector('dialog[open]') || e.target.tagName !== 'CANVAS' || e.ctrlKey) return;
+    if (!hud || hud.hidden || document.querySelector('dialog[open]') || !(e.target instanceof Element) || e.target.tagName !== 'CANVAS' || e.ctrlKey) return;
     cfg.zoom = Math.max(.75, Math.min(2.5, cfg.zoom * Math.exp(e.deltaY * .001)));
     save();
   }, { passive: true });
@@ -133,10 +140,11 @@
 
   function remove() {
     if (!skin) return;
-    skin.hidden.forEach(show);
+    skin.hidden.forEach(({ o, was }) => { show(o); o.visible = was; });
     skin.root.removeFromParent();
     skin.drop?.();
     skin = null;
+    prev = null;
   }
 
   async function wear(player, id) {
@@ -173,28 +181,35 @@
           p.r(time, night);
         };
       }
-      const hidden = ['body', 'wheels', 'distant'].map(k => player.userData.car?.[k]).filter(Boolean);
+      if (game?.cars?.[0] !== player || cfg.car !== id) { drop?.(); return; }
+      const hidden = ['body', 'wheels', 'distant'].map(k => player.userData.car?.[k]).filter(Boolean).map(o => ({ o, was: o.visible }));
       const view = { native: false, interior: !!BASE[id] && BASE[id] === myCar(),
         back: id === 'cola' ? 18 : id === 'fire' || id === 'tow' || isTransit(id) ? 13 : 0 };
-      hidden.forEach(o => hide(o, view));
+      hidden.forEach(({ o }) => hide(o, view));
       parent.add(root);
       skin = { id, player, root, update, drop, hidden, view };
       status = 'На вас: ' + CARS[id];
-    } catch (e) { status = 'Ошибка: ' + e.message; cfg.car = ''; save(); console.error('[td-mod]', e); }
+    } catch (e) {
+      status = 'Ошибка: ' + e.message;
+      if (cfg.car === id) { cfg.car = ''; save(); }
+      console.error('[td-mod]', e);
+    }
     loading = false;
   }
 
-  let prev = null, time = 0;
+  let prev = null, time = 0, lastPlayer = null;
   function tick() {
     raf(tick);
     const player = game?.cars?.[0];
     if (skin && (skin.player !== player || skin.id !== cfg.car)) remove();
     if (!player?.matrixWorld) return;
+    if (player !== lastPlayer) { lastPlayer = player; prev = null; }
     hookCamera(player);
     if (!skin && cfg.car && !loading) { wear(player, cfg.car); return; }
     if (!skin) return;
     const e = player.matrixWorld.elements, now = realNow();
     const cur = { x: e[12], y: e[13], z: e[14], yaw: Math.atan2(-e[8], e[10]), now };
+    if (prev && Math.hypot(cur.x - prev.x, cur.z - prev.z) > 40) prev = null;
     const dt = prev ? Math.min(.05, (now - prev.now) / 1000) : 0;
     let speed = 0, steer = 0;
     if (dt > 0) {
@@ -213,19 +228,19 @@
 
   function apply(id) {
     const last = json('td-last-31', null), base = BASE[id];
-    const owned = base && (base === last?.car || base === cfg.own || (json('td-garage-31', {}).cars || []).includes(base));
+    const owned = !!base && (base === last?.car || base === cfg.own || (json('td-garage-31', {}).cars || []).includes(base));
     cfg.car = id;
     status = id ? 'Применено.' : 'Своя машина.';
     let next = null;
-    if (owned && base !== last.car) { cfg.own ??= last.car; next = cfg.switched = base; }
-    else if (!owned && cfg.own) {
+    if (last && owned && base !== last.car) { cfg.own ??= last.car; next = cfg.switched = base; }
+    else if (!owned && cfg.own && (!id || base)) {
       if (last?.car === cfg.switched) next = cfg.own;
       delete cfg.own; delete cfg.switched;
     }
     save();
     if (!next || !last) return;
     LS.setItem('td-last-31', JSON.stringify({ ...last, car: next }));
-    const set = Storage.prototype.setItem; 
+    const set = Storage.prototype.setItem;
     Storage.prototype.setItem = function (k, v) { if (k !== 'td-last-31') set.call(this, k, v); };
     setTimeout(() => location.reload(), 250);
   }
@@ -264,26 +279,28 @@
     if (me.gameCanvas) me.gameCanvas.style.visibility = 'hidden';
     dlg.querySelectorAll('[data-sg^="item-"], .tdItem').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.td === id)));
     dlg.querySelectorAll('[data-sg="beacons"], [data-sg="extra"]').forEach(b => { b.hidden = true; });
-    dlg.querySelector('.sgName small').textContent = group;
-    dlg.querySelector('.sgName h2').textContent = name;
-    dlg.querySelector('.sgName p').textContent = 'Тяните, чтобы повернуть. Колесо мыши меняет масштаб.';
-    const view = await createView(id);
-    if (me.closed || !view) return view?.drop();
-    me.view = view;
-    const c = view.canvas;
-    c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab';
-    if (getComputedStyle(bay).position === 'static') bay.style.position = 'relative';
-    bay.append(c);
-    let last = null;
-    c.onpointerdown = e => { c.setPointerCapture(e.pointerId); last = [e.clientX, e.clientY]; };
-    c.onpointermove = e => {
-      if (!last) return;
-      me.yaw += (e.clientX - last[0]) * .008;
-      me.rise = Math.max(0, Math.min(1.3, me.rise + (e.clientY - last[1]) * .005));
-      last = [e.clientX, e.clientY];
-    };
-    c.onpointerup = c.onpointercancel = () => { last = null; };
-    c.onwheel = e => { e.preventDefault(); me.zoom = Math.max(.6, Math.min(2.5, me.zoom * Math.exp(-e.deltaY * .0012))); };
+    try {
+      dlg.querySelector('.sgName small').textContent = group;
+      dlg.querySelector('.sgName h2').textContent = name;
+      dlg.querySelector('.sgName p').textContent = 'Тяните, чтобы повернуть. Колесо мыши меняет масштаб.';
+      const view = await createView(id);
+      if (me.closed || !view) return view?.drop();
+      me.view = view;
+      const c = view.canvas;
+      c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab';
+      if (getComputedStyle(bay).position === 'static') bay.style.position = 'relative';
+      bay.append(c);
+      let last = null;
+      c.onpointerdown = e => { c.setPointerCapture(e.pointerId); last = [e.clientX, e.clientY]; };
+      c.onpointermove = e => {
+        if (!last) return;
+        me.yaw += (e.clientX - last[0]) * .008;
+        me.rise = Math.max(0, Math.min(1.3, me.rise + (e.clientY - last[1]) * .005));
+        last = [e.clientX, e.clientY];
+      };
+      c.onpointerup = c.onpointercancel = () => { last = null; };
+      c.onwheel = e => { e.preventDefault(); me.zoom = Math.max(.6, Math.min(2.5, me.zoom * Math.exp(-e.deltaY * .0012))); };
+    } catch (e) { status = 'Ошибка предпросмотра: ' + e.message; console.error('[td-mod]', e); closeShown(); }
   }
 
   (function drawShown() {
@@ -321,9 +338,12 @@
   let view = null, making = false, broken = '', covered = null;
   async function makeView(id) {
     making = true;
-    view = await createView(id);
-    if (!view) broken = id;
+    const v = await createView(id);
     making = false;
+    if (!v) { broken = id; return; }
+    if (cfg.car !== id) { v.drop(); return; }
+    view?.drop();
+    view = v;
   }
   async function createView(id) {
     try {
@@ -391,6 +411,7 @@
     }).pop();
   }
   function preview() {
+    if (document.hidden) return;
     if (view && view.id !== cfg.car) { uncover(); view.drop(); view = null; }
     if (!cfg.car || !onHome()) return uncover();
     const target = covered?.isConnected ? covered : heroCar();
@@ -407,7 +428,6 @@
     view.draw(Math.round(r.width), Math.round(r.height), .7, .1, 1);
   }
   setInterval(preview, 120);
-  // Alt+G на начальном экране: отчёт, по которому видно, где лежит машина
   addEventListener('keydown', e => {
     if (!e.altKey || e.code !== 'KeyG') return;
     e.preventDefault();
@@ -417,110 +437,196 @@
       for (let p = n; p && p !== document.body && path.length < 5; p = p.parentElement) path.push(tag(p));
       return `${path.join(' < ')} [${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}] ${n.getAttribute('src') || ''}`.slice(0, 250);
     });
-    const report = [`v1.2 car=${cfg.car} home=${onHome()} view=${!!view} hero=${heroCar() ? tag(heroCar()) : 'нет'} status=${status}`,
+    const hero = heroCar();
+    const report = [`v1.1 car=${cfg.car} home=${onHome()} view=${!!view} hero=${hero ? tag(hero) : 'нет'} status=${status}`,
       `окно ${innerWidth}x${innerHeight}`, ...items].join('\n');
-    navigator.clipboard.writeText(report).then(() => alert('Отчёт скопирован. Вставьте его в чат.'), () => prompt('Скопируйте отчёт:', report));
+    (navigator.clipboard ? navigator.clipboard.writeText(report) : Promise.reject())
+      .then(() => alert('Отчёт скопирован. Вставьте его в чат.'), () => prompt('Скопируйте отчёт:', report));
   });
 
   const MODES = ['', 'WAIL', 'YELP', 'HI-LO'];
+  const LO = 520, HI = 1480, SWEEP = { 1: [2.35, 1.85], 2: [.17, .145] };
   let audio = null, siren = null, mode = 0;
-  function build() {
-    const t = audio.currentTime, node = (type, set = {}) => {
-      const n = audio['create' + type]();
+  const muted = () => LS.getItem('td-muted') === '1';
+  function ctx() {
+    audio ||= new AudioContext();
+    if (audio.state === 'suspended') audio.resume();
+    return audio;
+  }
+
+  function chain() {
+    const a = ctx(), nodes = [], sources = [];
+    const node = (type, set = {}) => {
+      const n = a['create' + type]();
       for (const [k, v] of Object.entries(set)) n[k] instanceof AudioParam ? n[k].value = v : n[k] = v;
+      nodes.push(n);
       return n;
     };
     const pitch = node('ConstantSource', { offset: 600 });
-    const tones = [['square', 0], ['sawtooth', 9]].map(([type, detune]) => node('Oscillator', { type, detune, frequency: 0 }));
-    tones.forEach(o => pitch.connect(o.frequency));
-    const osc = { frequency: pitch.offset, stop: at => [pitch, ...tones].forEach(o => o.stop(at)) };
-    const mix = node('Gain', { gain: .6 });
-    tones.forEach(o => o.connect(mix));
-    const drive = node('WaveShaper', { curve: Float32Array.from({ length: 1024 }, (_, i) => Math.tanh(3 * (i / 511.5 - 1) + .4)), oversample: '4x' });
+    sources.push(pitch);
+    const rough = node('Oscillator', { type: 'sine', frequency: 23 });
+    const roughDepth = node('Gain', { gain: 5 });
+    rough.connect(roughDepth);
+    sources.push(rough);
+    const mix = node('Gain', { gain: 1 });
+    for (const [type, detune, level] of [['square', -4, .55], ['sawtooth', 7, .3]]) {
+      const o = node('Oscillator', { type, detune, frequency: 0 });
+      const g = node('Gain', { gain: level });
+      pitch.connect(o.frequency);
+      roughDepth.connect(o.frequency);
+      o.connect(g).connect(mix);
+      sources.push(o);
+    }
+    const drive = node('WaveShaper', { curve: Float32Array.from({ length: 2048 }, (_, i) => Math.tanh(2.6 * (i / 1023.5 - 1))), oversample: '4x' });
     const horn = [
-      node('BiquadFilter', { type: 'highpass', frequency: 480, Q: .8 }),
-      node('BiquadFilter', { type: 'peaking', frequency: 1150, Q: 2.5, gain: 9 }),
-      node('BiquadFilter', { type: 'peaking', frequency: 2500, Q: 3, gain: 6 }),
-      node('BiquadFilter', { type: 'lowpass', frequency: 4800 })
+      node('BiquadFilter', { type: 'highpass', frequency: 420, Q: .7 }),
+      node('BiquadFilter', { type: 'peaking', frequency: 1050, Q: 1.6, gain: 8 }),
+      node('BiquadFilter', { type: 'peaking', frequency: 2450, Q: 2.4, gain: 5 }),
+      node('BiquadFilter', { type: 'lowpass', frequency: 4600, Q: .8 })
     ];
+    const body = [mix, drive, ...horn].reduce((x, y) => (x.connect(y), y));
+    const amp = node('Gain', { gain: .62 });
+    const lift = node('Gain', { gain: .00022 });
+    body.connect(amp);
+    pitch.connect(lift);
+    lift.connect(amp.gain);
+    const comp = node('DynamicsCompressor', { threshold: -20, knee: 12, ratio: 5, attack: .004, release: .14 });
+    amp.connect(comp);
     const out = node('Gain', { gain: 0 });
-    const end = [mix, drive, ...horn].reduce((a, b) => (a.connect(b), b));
-    end.connect(out);
-    for (const [time, level] of [[.085, .22], [.21, .13]]) {
-      const delay = node('Delay', { delayTime: time }), damp = node('BiquadFilter', { type: 'lowpass', frequency: 2200 }),
-        wall = node('Gain', { gain: level }), back = node('Gain', { gain: .25 });
-      end.connect(delay).connect(damp).connect(wall).connect(out);
+    comp.connect(out);
+    const wide = [[.009, -.55], [.014, .55]];
+    for (const [delayTime, pan] of wide) {
+      const d = node('Delay', { delayTime }), p = node('StereoPanner', { pan });
+      comp.connect(d).connect(p).connect(out);
+    }
+    for (const [time, level] of [[.087, .2], [.215, .12]]) {
+      const delay = node('Delay', { delayTime: time }), damp = node('BiquadFilter', { type: 'lowpass', frequency: 2100 }),
+        wall = node('Gain', { gain: level }), back = node('Gain', { gain: .28 });
+      comp.connect(delay).connect(damp).connect(wall).connect(out);
       damp.connect(back).connect(delay);
     }
-    out.connect(audio.destination);
-    out.gain.setTargetAtTime(.11, t, .03);
-    pitch.start(); tones.forEach(o => o.start());
-    return { osc, out };
+    out.connect(a.destination);
+    sources.forEach(s => s.start());
+    return {
+      pitch: pitch.offset, out,
+      stop(at) { sources.forEach(s => s.stop(at)); },
+      dispose() { nodes.forEach(n => n.disconnect()); }
+    };
   }
+
   function setSiren(next) {
     mode = next;
     if (!mode) {
       if (!siren) return;
-      const { osc, out, timer } = siren; siren = null;
-      clearInterval(timer);
-      out.gain.setTargetAtTime(0, audio.currentTime, .05);
-      osc.stop(audio.currentTime + .4);
-      setTimeout(() => out.disconnect(), 600);
+      const s = siren; siren = null;
+      clearInterval(s.timer);
+      const t = audio.currentTime;
+      s.out.gain.cancelScheduledValues(t);
+      s.out.gain.setTargetAtTime(0, t, .06);
+      s.stop(t + .5);
+      setTimeout(s.dispose, 900);
       return;
     }
-    if (LS.getItem('td-muted') === '1') { mode = 0; return; }
-    audio ||= new AudioContext(); audio.resume();
-    if (siren) { siren.phase = 0; return; }
-    siren = { ...build(), phase: 0, rising: false, speed: 0, urgent: 0 };
-    siren.timer = setInterval(() => {
-      const f = siren.osc.frequency, t = audio.currentTime;
-      // при резком торможении (перекрёсток) WAIL на 1.5 с переходит в YELP
+    if (muted()) { mode = 0; return; }
+    ctx();
+    if (siren) { siren.dirty = true; return; }
+    const s = siren = { ...chain(), rising: true, hi: false, nextAt: 0, schedMode: 0, speed: 0, urgent: 0, dirty: true };
+    s.out.gain.setTargetAtTime(.14, audio.currentTime, .05);
+    s.timer = setInterval(() => {
       const speed = Math.abs(prev?.speed || 0);
-      if (siren.speed - speed > .35 && speed > 4) siren.urgent = 30;
-      siren.speed = speed;
-      const now = mode === 1 && siren.urgent-- > 0 ? 2 : mode;
-      siren.phase += .05;
-      if (now === 3) { f.setTargetAtTime(siren.phase % 1.1 < .55 ? 960 : 720, t, .008); return; }
-      const [up, down, lo, hi] = now === 1 ? [1.7, 2.9, 620, 1500] : [.11, .2, 700, 1550];
-      if (siren.phase >= (siren.rising ? up : down)) { siren.rising = !siren.rising; siren.phase = 0; }
-      f.setTargetAtTime(siren.rising ? hi * 1.08 : lo * .92, t, (siren.rising ? up : down) / 2.6);
+      if (s.speed - speed > .35 && speed > 4) s.urgent = 30;
+      s.speed = speed;
+      const eff = mode === 1 && s.urgent-- > 0 ? 2 : mode;
+      const t = audio.currentTime, f = s.pitch;
+      if (s.dirty || eff !== s.schedMode) {
+        const cur = f.value;
+        f.cancelScheduledValues(t);
+        f.setValueAtTime(cur, t);
+        s.schedMode = eff;
+        s.dirty = false;
+        if (eff === 3) {
+          s.hi = false;
+          f.linearRampToValueAtTime(660, t + .05);
+          s.nextAt = t + .05;
+        } else {
+          s.rising = cur < (LO + HI) / 2;
+          f.linearRampToValueAtTime(s.rising ? LO : HI, t + .07);
+          s.nextAt = t + .07;
+        }
+      }
+      const horizon = t + .6;
+      while (s.nextAt < horizon) {
+        const t0 = Math.max(s.nextAt, t);
+        if (eff === 3) {
+          const from = s.hi ? 940 : 660, to = s.hi ? 660 : 940;
+          f.setValueAtTime(from, t0);
+          f.linearRampToValueAtTime(to, t0 + .05);
+          s.hi = !s.hi;
+          s.nextAt = t0 + .55;
+        } else {
+          const [up, down] = SWEEP[eff];
+          const dur = s.rising ? up : down;
+          f.setValueAtTime(s.rising ? LO : HI, t0);
+          f.linearRampToValueAtTime(s.rising ? HI : LO, t0 + dur);
+          s.rising = !s.rising;
+          s.nextAt = t0 + dur;
+        }
+      }
     }, 50);
   }
 
   function quack() {
-    if (LS.getItem('td-muted') === '1') return;
-    audio ||= new AudioContext(); audio.resume();
-    const { osc, out } = build(), t = audio.currentTime, f = osc.frequency;
-    f.setValueAtTime(420, t);
-    f.exponentialRampToValueAtTime(1100, t + .09);
-    f.exponentialRampToValueAtTime(480, t + .3);
-    out.gain.setTargetAtTime(0, t + .26, .025);
-    osc.stop(t + .45);
-    setTimeout(() => out.disconnect(), 900);
+    if (muted()) return;
+    const v = chain(), t = audio.currentTime, f = v.pitch;
+    v.out.gain.setValueAtTime(0, t);
+    v.out.gain.linearRampToValueAtTime(.16, t + .02);
+    f.setValueAtTime(430, t);
+    f.exponentialRampToValueAtTime(1150, t + .09);
+    f.exponentialRampToValueAtTime(470, t + .3);
+    v.out.gain.setTargetAtTime(0, t + .27, .03);
+    v.stop(t + .5);
+    setTimeout(v.dispose, 900);
   }
 
   const held = {};
   function signal(kind, on) {
     if (!on) { held[kind]?.(); delete held[kind]; return; }
-    if (held[kind] || LS.getItem('td-muted') === '1') return;
-    audio ||= new AudioContext(); audio.resume();
-    let nodes, out;
+    if (held[kind] || muted()) return;
+    const a = ctx(), t = a.currentTime;
+    let out, stop, dispose;
     if (kind === 'bass') {
-      out = audio.createGain(); out.gain.value = .22;
-      const low = audio.createBiquadFilter(); low.frequency.value = 700; low.connect(out).connect(audio.destination);
-      nodes = [['sawtooth', 146], ['sawtooth', 185], ['sine', 73]].map(([type, f]) => {
-        const o = audio.createOscillator(); o.type = type; o.frequency.value = f; o.connect(low); o.start(); return o;
-      });
+      const nodes = [], srcs = [];
+      out = a.createGain(); out.gain.value = 0;
+      out.gain.setTargetAtTime(.24, t, .02);
+      const low = a.createBiquadFilter(); low.type = 'lowpass'; low.frequency.value = 680; low.Q.value = .9;
+      const sat = a.createWaveShaper();
+      sat.curve = Float32Array.from({ length: 1024 }, (_, i) => Math.tanh(2 * (i / 511.5 - 1)));
+      low.connect(sat).connect(out).connect(a.destination);
+      for (const [type, f, detune] of [['sawtooth', 146, -5], ['sawtooth', 185, 6], ['sine', 73, 0]]) {
+        const o = a.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = detune;
+        o.connect(low); o.start(); srcs.push(o);
+      }
+      nodes.push(out, low, sat);
+      stop = at => srcs.forEach(s => s.stop(at));
+      dispose = () => nodes.forEach(n => n.disconnect());
     } else {
-      const v = build(), lfo = audio.createOscillator(), depth = audio.createGain();
-      out = v.out; v.osc.frequency.value = 1500; lfo.frequency.value = 11; depth.gain.value = 550;
-      lfo.connect(depth).connect(v.osc.frequency); lfo.start();
-      nodes = [v.osc, lfo];
+      const v = chain();
+      out = v.out;
+      v.pitch.setValueAtTime(1500, t);
+      const lfo = a.createOscillator(), depth = a.createGain();
+      lfo.frequency.value = 11; depth.gain.value = 520;
+      lfo.connect(depth).connect(v.pitch);
+      lfo.start();
+      out.gain.setTargetAtTime(.12, t, .03);
+      stop = at => { v.stop(at); lfo.stop(at); };
+      dispose = () => { v.dispose(); depth.disconnect(); };
     }
     held[kind] = () => {
-      out.gain.setTargetAtTime(0, audio.currentTime, .03);
-      nodes.forEach(n => n.stop(audio.currentTime + .2));
-      setTimeout(() => out.disconnect(), 500);
+      const at = a.currentTime;
+      out.gain.cancelScheduledValues(at);
+      out.gain.setTargetAtTime(0, at, .035);
+      stop(at + .25);
+      setTimeout(dispose, 600);
     };
   }
 
@@ -552,7 +658,7 @@
     const duty = document.createElement('div');
     duty.id = 'tdDuty'; duty.hidden = true;
     duty.style.fontFamily = getComputedStyle(document.body).fontFamily;
-    duty.innerHTML = [['light', 'Маячки', 'J'], ['siren', 'Сирена', 'K'], ['quack', 'Кряк', 'L'], ['bass', 'BASS', 'U'], ['high', 'HIGH', 'I']]
+    duty.innerHTML = [['light', 'Маячки', ';'], ['siren', 'Сирена', "'"], ['quack', 'Кряк', '/'], ['bass', 'BASS', ','], ['high', 'HIGH', '.']]
       .map(([i, t, k]) => `<button type="button" data-a="${i}">${ICON[i]}<span>${t}</span><kbd>${k}</kbd></button>`).join('');
     const [lightBtn, sirenBtn, quackBtn, bassBtn, highBtn] = duty.children;
     const press = (kind, btn, on) => { signal(kind, on); btn.setAttribute('aria-pressed', !!held[kind]); };
@@ -562,9 +668,10 @@
     }
     quackBtn.onclick = () => { quack(); quackBtn.blur(); };
     addEventListener('keyup', e => {
-      if (e.code === 'KeyU') press('bass', bassBtn, false);
-      if (e.code === 'KeyI') press('high', highBtn, false);
+      if (e.code === 'Comma') press('bass', bassBtn, false);
+      if (e.code === 'Period') press('high', highBtn, false);
     }, true);
+    addEventListener('blur', () => { press('bass', bassBtn, false); press('high', highBtn, false); });
     document.body.append(duty);
     const note = document.createElement('div');
     note.style.cssText = 'position:fixed;left:12px;bottom:56px;z-index:2147483647;max-width:80vw;padding:8px 14px;border-radius:10px;background:#0b0e14ee;border:1px solid #c7ff36;color:#eef1f6;font:700 13px system-ui;pointer-events:none';
@@ -582,20 +689,26 @@
     lightBtn.onclick = () => { lights(); lightBtn.blur(); };
     sirenBtn.onclick = () => { horn(); sirenBtn.blur(); };
 
+    const ACT = { Semicolon: 'light', Quote: 'siren', Slash: 'quack', Comma: 'bass', Period: 'high' };
     addEventListener('keydown', e => {
-      if (e.repeat || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-      if (!duty.hidden && e.code === 'KeyJ') lights();
-      if (!duty.hidden && e.code === 'KeyK') horn();
-      if (!duty.hidden && e.code === 'KeyL') quack();
-      if (!duty.hidden && e.code === 'KeyU') press('bass', bassBtn, true);
-      if (!duty.hidden && e.code === 'KeyI') press('high', highBtn, true);
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (/INPUT|SELECT|TEXTAREA/.test(t.tagName) || t.isContentEditable)) return;
+      if (duty.hidden || document.querySelector('dialog[open]')) return;
+      const act = ACT[e.code];
+      if (!act) return;
+      e.preventDefault();
+      if (act === 'light') lights();
+      else if (act === 'siren') horn();
+      else if (act === 'quack') quack();
+      else press(act, act === 'bass' ? bassBtn : highBtn, true);
     }, true);
 
     setInterval(() => {
       const hud = document.getElementById('hud');
       const driving = !!hud && !hud.hidden;
       duty.hidden = !(driving && skin && skin.id !== 'cola' && !isTransit(skin.id));
-      if (duty.hidden || document.hidden) { setSiren(0); press('bass', bassBtn, false); press('high', highBtn, false); }
+      if (duty.hidden || document.hidden || muted()) { setSiren(0); press('bass', bassBtn, false); press('high', highBtn, false); }
       paint();
     }, 300);
   }
