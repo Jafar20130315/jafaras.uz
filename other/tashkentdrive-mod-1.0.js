@@ -2,7 +2,7 @@
 // @name         Tashkent Drive · Garage
 // @description  Ездите на любом служебном машине на игре tashkentdrive.com
 // @namespace    td-mod
-// @version      1.2
+// @version      1.3
 // @author       Jafar, jafaras.uz
 // @match        https://tashkentdrive.com/*
 // @run-at       document-start
@@ -16,7 +16,7 @@
   window.tdGarage = true;
   const LS = localStorage, KEY = 'td-mod-cfg';
   const json = (k, d) => { try { return JSON.parse(LS.getItem(k)) ?? d; } catch { return d; } };
-  const cfg = Object.assign({ car: '', zoom: 1, beacons: true, hidden: false, vol: 1, min: false }, json(KEY, {}));
+  const cfg = Object.assign({ car: '', zoom: 1, beacons: true, hidden: false, vol: 1, min: false, pos: null, chipPos: null, off: false }, json(KEY, {}));
   cfg.vol = Math.max(.3, Math.min(2, +cfg.vol || 1));
   const save = () => { try { LS.setItem(KEY, JSON.stringify(cfg)); } catch {} };
 
@@ -439,7 +439,7 @@
       return `${path.join(' < ')} [${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)}] ${n.getAttribute('src') || ''}`.slice(0, 250);
     });
     const hero = heroCar();
-    const report = [`v1.2 car=${cfg.car} home=${onHome()} view=${!!view} hero=${hero ? tag(hero) : 'нет'} status=${status}`,
+    const report = [`v1.3 car=${cfg.car} off=${!!cfg.off} home=${onHome()} view=${!!view} hero=${hero ? tag(hero) : 'нет'} status=${status}`,
       `окно ${innerWidth}x${innerHeight}`, ...items].join('\n');
     (navigator.clipboard ? navigator.clipboard.writeText(report) : Promise.reject())
       .then(() => alert('Отчёт скопирован. Вставьте его в чат.'), () => prompt('Скопируйте отчёт:', report));
@@ -665,7 +665,8 @@
     wawa: svg('<path d="M2 8c1 8 3 8 4 0 1-5 2-5 3 0 1 8 3 8 4 0 1-5 2-5 3 0"/>'),
     stop: svg('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>'),
     power: svg('<path d="M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0"/>'),
-    auto: svg('<path d="M20 12a8 8 0 1 1-2.34-5.66M20 3v4h-4"/>')
+    auto: svg('<path d="M20 12a8 8 0 1 1-2.34-5.66M20 3v4h-4"/>'),
+    hide: svg('<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/>')
   };
 
   function ui() {
@@ -677,7 +678,11 @@
       .tdApply{padding:0 20px;margin-left:8px}
       #tdDuty{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:2000;display:grid;grid-template-columns:repeat(3,60px);gap:6px;padding:9px;border-radius:20px;background:#0c0e12f0;border:1px solid #ffffff24;box-shadow:0 10px 30px #0009;backdrop-filter:blur(10px)}
       #tdDuty[hidden]{display:none}
-      #tdDuty .tdScreen{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;padding:5px 9px;border-radius:9px;background:#141a10;border:1px solid #c7ff3633;color:#c7ff36;font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;font-size:10px;line-height:1.2;letter-spacing:.04em}
+      #tdDuty .tdScreen{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 9px;border-radius:9px;background:#141a10;border:1px solid #c7ff3633;color:#c7ff36;font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:700;font-size:10px;line-height:1.2;letter-spacing:.04em;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+      #tdDuty .tdScreen:active{cursor:grabbing}
+      #tdDuty .tdScreen button{width:26px;height:26px;flex:none;background:transparent;color:#c7ff36;border-radius:8px}
+      #tdDuty .tdScreen button svg{width:15px;height:15px}
+      #tdDuty .tdScreen button:active{transform:none;background:#c7ff3626}
       #tdDuty button{position:relative;height:50px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border:0;border-radius:11px;background:#eef0f3;color:#14171c;cursor:pointer;touch-action:none;user-select:none;font-family:inherit;font-weight:800;font-size:9px;line-height:1;letter-spacing:.02em;padding:0}
       #tdDuty button svg{width:19px;height:19px}
       #tdDuty button[data-a="stop"] svg,#tdDuty button[data-a="power"] svg{color:#d21f2f}
@@ -688,7 +693,11 @@
       #tdDuty button:active{transform:translateY(1px)}
       #tdDuty.min{grid-template-columns:44px;padding:6px;border-radius:50%}
       #tdDuty.min>*:not([data-a="power"]){display:none}
-      #tdDuty.min [data-a="power"]{width:44px;height:44px;border-radius:50%}
+      #tdDuty.min [data-a="power"]{width:44px;height:44px;border-radius:50%;cursor:grab}
+      #tdChip{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:2000;width:42px;height:42px;display:flex;align-items:center;justify-content:center;border:1px solid #c7ff3655;border-radius:50%;background:#0c0e12cc;color:#c7ff36;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;box-shadow:0 6px 18px #0008;backdrop-filter:blur(8px);opacity:.78;padding:0}
+      #tdChip[hidden]{display:none}
+      #tdChip svg{width:20px;height:20px}
+      #tdChip:active{opacity:1;cursor:grabbing}
       @media(max-width:520px){#tdDuty{grid-template-columns:repeat(3,52px);right:8px}#tdDuty button{height:46px}#tdDuty kbd{display:none}}`;
     document.head.append(css);
 
@@ -706,7 +715,12 @@
     const screen = document.createElement('div');
     screen.className = 'tdScreen';
     const scrMode = document.createElement('span'), scrVol = document.createElement('span');
-    screen.append(scrMode, scrVol);
+    const hideBtn = document.createElement('button');
+    hideBtn.type = 'button';
+    hideBtn.title = 'Скрыть панель (\\)';
+    hideBtn.setAttribute('aria-label', 'Скрыть панель');
+    hideBtn.innerHTML = ICON.hide;
+    screen.append(scrMode, scrVol, hideBtn);
     duty.append(screen);
     const btnMap = new Map();
     for (const [a, label, k] of BTN) {
@@ -731,6 +745,61 @@
     }, true);
     addEventListener('blur', () => { press('bass', false); press('high', false); });
     document.body.append(duty);
+
+    const chip = document.createElement('button');
+    chip.id = 'tdChip'; chip.type = 'button'; chip.hidden = true;
+    chip.title = 'Показать пульт (\\)';
+    chip.setAttribute('aria-label', 'Показать пульт сирены');
+    chip.innerHTML = ICON.light;
+    document.body.append(chip);
+
+    const setPos = (el, key, x, y) => {
+      x = Math.max(4, Math.min(innerWidth - el.offsetWidth - 4, x));
+      y = Math.max(4, Math.min(innerHeight - el.offsetHeight - 4, y));
+      el.style.left = x + 'px'; el.style.top = y + 'px';
+      el.style.right = 'auto'; el.style.bottom = 'auto';
+      cfg[key] = { x: Math.round(x), y: Math.round(y) };
+    };
+    const applyPos = (el, key) => {
+      const p = cfg[key];
+      if (!p || !isFinite(p.x) || !isFinite(p.y)) return;
+      if (el.offsetWidth) setPos(el, key, p.x, p.y);
+      else { el.style.left = p.x + 'px'; el.style.top = p.y + 'px'; el.style.right = 'auto'; el.style.bottom = 'auto'; }
+    };
+    function makeDrag(el, handle, key, opt = {}) {
+      let st = null, moved = false;
+      handle.addEventListener('pointerdown', e => {
+        moved = false;
+        if (st || (opt.when && !opt.when())) return;
+        if (opt.skip && e.target.closest('button')) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        const r = el.getBoundingClientRect();
+        st = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top };
+        try { handle.setPointerCapture(e.pointerId); } catch {}
+      });
+      handle.addEventListener('pointermove', e => {
+        if (!st || e.pointerId !== st.id) return;
+        const dx = e.clientX - st.sx, dy = e.clientY - st.sy;
+        if (!moved && Math.hypot(dx, dy) < 6) return;
+        moved = true;
+        setPos(el, key, st.ox + dx, st.oy + dy);
+        e.preventDefault();
+      });
+      const end = e => {
+        if (!st || e.pointerId !== st.id) return;
+        st = null;
+        if (moved) save();
+      };
+      handle.addEventListener('pointerup', end);
+      handle.addEventListener('pointercancel', end);
+      handle.addEventListener('lostpointercapture', end);
+      return () => moved;
+    }
+    makeDrag(duty, screen, 'pos', { skip: true });
+    const powerMoved = makeDrag(duty, btnMap.get('power'), 'pos', { when: () => cfg.min });
+    const chipMoved = makeDrag(chip, chip, 'chipPos');
+    hideBtn.onclick = e => { e.stopPropagation(); cfg.off = true; save(); sync(); };
+    chip.onclick = () => { if (chipMoved()) return; cfg.off = false; save(); sync(); chip.blur(); };
 
     const note = document.createElement('div');
     note.style.cssText = 'position:fixed;left:12px;bottom:56px;z-index:2147483647;max-width:80vw;padding:8px 14px;border-radius:10px;background:#0b0e14ee;border:1px solid #c7ff36;color:#eef1f6;font:700 13px system-ui;pointer-events:none';
@@ -764,7 +833,7 @@
       else if (a === 'quack') quack();
       else if (a === 'stop') setSiren(0);
       else if (a === 'auto') setSiren((mode + 1) % MODES.length);
-      else if (a === 'power') { cfg.min = !cfg.min; save(); duty.classList.toggle('min', cfg.min); }
+      else if (a === 'power') { cfg.min = !cfg.min; save(); duty.classList.toggle('min', cfg.min); applyPos(duty, 'pos'); }
       else if (a === 'vol+') volume(.15);
       else if (a === 'vol-') volume(-.15);
       else if (a[0] === 'm') { const m = +a.slice(1); setSiren(mode === m ? 0 : m); }
@@ -772,15 +841,32 @@
     };
     for (const [a, b] of btnMap) {
       if (a === 'bass' || a === 'high') continue;
-      b.onclick = () => { act(a); b.blur(); };
+      b.onclick = () => { if (a === 'power' && powerMoved()) return; act(a); b.blur(); };
     }
+
+    const sync = () => {
+      const hud = document.getElementById('hud');
+      const driving = !!hud && !hud.hidden;
+      const active = driving && skin && skin.id !== 'cola' && !isTransit(skin.id);
+      duty.hidden = !active || !!cfg.off;
+      chip.hidden = !active || !cfg.off;
+      if (duty.hidden || document.hidden || muted()) { setSiren(0); press('bass', false); press('high', false); }
+      if (!duty.hidden) applyPos(duty, 'pos');
+      if (!chip.hidden) applyPos(chip, 'chipPos');
+      paint();
+    };
 
     const ACT = { Semicolon: 'lights', Quote: 'auto', Slash: 'quack', Backquote: 'stop', Minus: 'vol-', Equal: 'vol+' };
     addEventListener('keydown', e => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target;
       if (t instanceof HTMLElement && (/INPUT|SELECT|TEXTAREA/.test(t.tagName) || t.isContentEditable)) return;
-      if (duty.hidden || document.querySelector('dialog[open]')) return;
+      if (document.querySelector('dialog[open]')) return;
+      if (e.code === 'Backslash') {
+        if (!duty.hidden || !chip.hidden) { e.preventDefault(); cfg.off = !cfg.off; save(); sync(); }
+        return;
+      }
+      if (duty.hidden) return;
       if (e.code === 'Comma' || e.code === 'Period') {
         e.preventDefault();
         press(e.code === 'Comma' ? 'bass' : 'high', true);
@@ -792,13 +878,13 @@
       act(a);
     }, true);
 
-    setInterval(() => {
-      const hud = document.getElementById('hud');
-      const driving = !!hud && !hud.hidden;
-      duty.hidden = !(driving && skin && skin.id !== 'cola' && !isTransit(skin.id));
-      if (duty.hidden || document.hidden || muted()) { setSiren(0); press('bass', false); press('high', false); }
-      paint();
-    }, 300);
+    addEventListener('resize', () => {
+      if (!duty.hidden) applyPos(duty, 'pos');
+      if (!chip.hidden) applyPos(chip, 'chipPos');
+    });
+    applyPos(duty, 'pos'); applyPos(chip, 'chipPos');
+    sync();
+    setInterval(sync, 300);
   }
   document.readyState === 'loading' ? addEventListener('DOMContentLoaded', ui) : ui();
 })();
